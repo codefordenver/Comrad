@@ -248,11 +248,11 @@ function returnDatesArrayByRepeatRule(event, startDate, endDate) {
     // 5. On Show Calendar, go to the DST cutoff for the year and be sure the show times are correct before and after the cutoff
     // 6. Do the same with the server running in UTC
     let minutesOffset =
-      moment.tz.zone(keys.stationTimeZone).utcOffset(moment(event.end_time_utc)) -
-      new Date().getTimezoneOffset();
+      moment.tz.zone(keys.stationTimeZone).utcOffset(moment(event.repeat_rule.repeat_start_date || event.start_time_utc)) -
+      new Date(startDate).getTimezoneOffset();
     let adjustedStartDate = new Date(
       moment(startDate).add(
-        -1 * eventDuration - 1 * 1000 * minutesOffset * 60,
+        -1 * eventDuration + minutesOffset * 60 * 1000,
         'milliseconds',
       ),
     ); //between searches on START times, and we want to get anything in progress in this date range, so subtract the event duration from the start time

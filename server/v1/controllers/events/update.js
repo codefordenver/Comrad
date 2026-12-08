@@ -223,6 +223,175 @@ const {
   },
 } = require('./utils');
 
+const RRULE_WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+
+// Works out how a series' new start/end time should be applied to its instances and to its repeat rule.
+//
+// The edit form starts from the occurrence that was clicked and changes the time on that same date, so the
+// change is measured as the difference between the old and new times of day on the same date: moving a show
+// from 6 AM to 8 PM is 14 hours later, not 10 hours earlier on the previous day.
+//
+// The repeat rule has to move too: rrule generates dates from repeat_rule.repeat_start_date, and byweekday
+// (and bymonthday) refer to repeat_start_date's day in UTC, so if those keep the old time, a large time
+// change makes the series appear on the wrong day.
+function getSeriesTimeChange(originalEvent, updatedEvent) {
+  const tz = keys.stationTimeZone;
+  const minutesIntoDay = m => m.hours() * 60 + m.minutes();
+
+  const originalStart = moment(originalEvent.start_time_utc).tz(tz);
+  const updatedStart = moment(updatedEvent.start_time_utc).tz(tz);
+
+  const differenceStartTime =
+    minutesIntoDay(updatedStart) - minutesIntoDay(originalStart);
+
+  // end times move with the start time, plus any change in the show's length
+  const originalDurationMinutes = moment(originalEvent.end_time_utc).diff(
+    moment(originalEvent.start_time_utc),
+    'minutes',
+  );
+  const updatedDurationMinutes = moment(updatedEvent.end_time_utc).diff(
+    moment(updatedEvent.start_time_utc),
+    'minutes',
+  );
+  const differenceEndTime =
+    differenceStartTime + updatedDurationMinutes - originalDurationMinutes;
+
+  let repeatRuleUpdates = null;
+  const repeatRule = updatedEvent.repeat_rule;
+  if (
+    differenceStartTime !== 0 &&
+    repeatRule != null &&
+    repeatRule.repeat_start_date != null
+  ) {
+    const repeatStartDate = moment(repeatRule.repeat_start_date).tz(tz);
+
+    // the date the series' first occurrence is currently shown on: the series' time of day on the date
+    // nearest to repeat_start_date (the same choice combineDayAndTime makes when generating occurrences)
+    let shownStart = null;
+    [-1, 0, 1].forEach(days => {
+      const candidate = repeatStartDate
+        .clone()
+        .add(days, 'days')
+        .hours(originalStart.hours())
+        .minutes(originalStart.minutes())
+        .seconds(0)
+        .milliseconds(0);
+      if (
+        shownStart == null ||
+        Math.abs(candidate.diff(repeatStartDate)) <
+          Math.abs(shownStart.diff(repeatStartDate))
+      ) {
+        shownStart = candidate;
+      }
+    });
+
+    // the new repeat start date: that same date, at the new start time
+    const newRepeatStartDate = shownStart
+      .clone()
+      .hours(updatedStart.hours())
+      .minutes(updatedStart.minutes());
+
+    repeatRuleUpdates = {
+      'repeat_rule.repeat_start_date': newRepeatStartDate.toDate(),
+    };
+
+    // shift byweekday/bymonthday if the repeat start date is now on a different day in UTC
+    const dayShift = moment
+      .utc(newRepeatStartDate)
+      .startOf('day')
+      .diff(moment.utc(repeatRule.repeat_start_date).startOf('day'), 'days');
+
+    if (dayShift !== 0) {
+      if (Array.isArray(repeatRule.byweekday) && repeatRule.byweekday.length > 0) {
+        repeatRuleUpdates['repeat_rule.byweekday'] = repeatRule.byweekday.map(
+          day => {
+            const index = RRULE_WEEKDAYS.indexOf(day);
+            if (index === -1) {
+              console.error('Unexpected byweekday value, not shifting it:', day);
+              return day;
+            }
+            return RRULE_WEEKDAYS[(((index + dayShift) % 7) + 7) % 7];
+          },
+        );
+      }
+      if (typeof repeatRule.bymonthday === 'number' && repeatRule.bymonthday > 0) {
+        const newMonthDay = repeatRule.bymonthday + dayShift;
+        if (newMonthDay >= 1 && newMonthDay <= 31) {
+          repeatRuleUpdates['repeat_rule.bymonthday'] = newMonthDay;
+        } else {
+          console.error(
+            'Could not shift bymonthday',
+            repeatRule.bymonthday,
+            'by',
+            dayShift,
+            'days for event',
+            updatedEvent._id,
+          );
+        }
+      }
+    }
+  }
+
+  console.log('getSeriesTimeChange', originalEvent, updatedEvent, differenceStartTime, differenceEndTime, repeatRuleUpdates);
+
+  return { differenceStartTime, differenceEndTime, repeatRuleUpdates };
+}
+
+// Works out how one instance of a series changes when the series' time changes.
+//
+// An instance is matched to the series occurrence it replaces by replace_event_date, and start_time_utc /
+// end_time_utc are when it actually airs. Because the series' occurrences are regenerated at the new time,
+// every instance's replace_event_date moves with them, but:
+// - active instances that started in the past keep their start and end times, so past shows stay at the time
+//   they actually aired. Their repeat_rule start/end dates are widened to cover both the old time and the
+//   series' new time, so date range queries for either time still find the instance (findEventQueryByDateRange
+//   matches on those fields) and it hides the regenerated occurrence instead of showing next to it.
+// - future instances and cancelled ('deleted') instances move to the new time.
+function getInstanceTimeUpdates(
+  instance,
+  differenceStartTime,
+  differenceEndTime,
+  updatedDurationMs,
+  now,
+) {
+  if (instance.replace_event_date == null) {
+    return null;
+  }
+  const startTime = new Date(instance.start_time_utc).getTime();
+  const endTime = new Date(instance.end_time_utc).getTime();
+  const newReplaceEventDate =
+    new Date(instance.replace_event_date).getTime() +
+    differenceStartTime * 60 * 1000;
+
+  if (instance.status === 'active' && startTime < new Date(now).getTime()) {
+    return {
+      replace_event_date: new Date(newReplaceEventDate),
+      'repeat_rule.repeat_start_date': new Date(
+        Math.min(startTime, newReplaceEventDate),
+      ),
+      'repeat_rule.repeat_end_date': new Date(
+        Math.max(endTime, newReplaceEventDate + updatedDurationMs),
+      ),
+    };
+  }
+
+  const newStartTime = startTime + differenceStartTime * 60 * 1000;
+  const newEndTime = endTime + differenceEndTime * 60 * 1000;
+  console.log('getInstanceTimeUpdates', instance);
+
+  let returnValue = {
+    start_time_utc: new Date(newStartTime),
+    end_time_utc: new Date(newEndTime),
+    replace_event_date: new Date(newReplaceEventDate),
+    'repeat_rule.repeat_start_date': new Date(newStartTime),
+    'repeat_rule.repeat_end_date': new Date(newEndTime),
+  };
+
+  console.log('returning for getInstanceTImeUpdates:',returnValue);
+
+  return returnValue;
+}
+
 async function update(req, res) {
   let { body } = req;
   let {
@@ -345,82 +514,44 @@ async function update(req, res) {
   ) {
     // we are updating a series, so we will need to check a few extra things
 
-    //if date/time was changed, update the times of all instances that occur in the future
+    //if date/time was changed, update the series' repeat rule and the times of all instances that occur in the future
     if (
       originalEvent != null &&
-      (originalEvent.start_time_utc !== updatedEvent.start_time_utc ||
-        originalEvent.end_time_utc !== updatedEvent.end_time_utc)
+      (new Date(originalEvent.start_time_utc).getTime() !==
+        new Date(updatedEvent.start_time_utc).getTime() ||
+        new Date(originalEvent.end_time_utc).getTime() !==
+          new Date(updatedEvent.end_time_utc).getTime())
     ) {
-      // get the offset that the event has changed, adjusting for a day at a time so that we get the time for the current day
+      const {
+        differenceStartTime,
+        differenceEndTime,
+        repeatRuleUpdates,
+      } = getSeriesTimeChange(originalEvent, updatedEvent);
 
-      let originalEventStartTime = moment(originalEvent.start_time_utc).tz(
-        keys.stationTimeZone,
-      );
-      let originalEventStartTimeMinutes =
-        originalEventStartTime.hours() * 60 + originalEventStartTime.minutes();
-      let updatedEventStartTime = moment(updatedEvent.start_time_utc).tz(
-        keys.stationTimeZone,
-      );
-      let updatedEventStartTimeMinutes =
-        updatedEventStartTime.hours() * 60 + updatedEventStartTime.minutes();
-      //account for if the time has changed beyond midnight
-      // sample calculations:
-      // was 5pm, now 4pm, differenceStartTime = -60
-      // was 3pm, now 5pm, differenceStartTime = 120
-      // was 1am, now 11pm, differenceStartTime = 1320, then change it to -120
-      // was 11pm, now 1am, differenceStartTime = -1320, then change it to +120
-      let differenceStartTime =
-        updatedEventStartTimeMinutes - originalEventStartTimeMinutes;
-      if (differenceStartTime > 720) {
-        differenceStartTime = differenceStartTime - 1440;
-      } else if (differenceStartTime < -720) {
-        differenceStartTime = differenceStartTime + 1440;
+      if (repeatRuleUpdates != null) {
+        await dbModel.update({ _id: id }, { $set: repeatRuleUpdates });
       }
 
-      let originalEventEndTime = moment(originalEvent.end_time_utc).tz(
-        keys.stationTimeZone,
-      );
-      let originalEventEndTimeMinutes =
-        originalEventEndTime.hours() * 60 + originalEventEndTime.minutes();
-      let updatedEventEndTime = moment(updatedEvent.end_time_utc).tz(
-        keys.stationTimeZone,
-      );
-      let updatedEventEndTimeMinutes =
-        updatedEventEndTime.hours() * 60 + updatedEventEndTime.minutes();
-      //account for if the time has changed beyond midnight
-      let differenceEndTime =
-        updatedEventEndTimeMinutes - originalEventEndTimeMinutes;
-      if (differenceEndTime > 720) {
-        differenceEndTime = differenceEndTime - 1440;
-      } else if (differenceEndTime < -720) {
-        differenceEndTime = differenceEndTime + 1440;
-      }
-      let documentsToUpdate = await dbModel.find({
-        master_event_id: id,
-        start_time_utc: { $gte: originalEvent.start_time_utc },
-        status: 'active',
-      });
-      console.log({
-        master_event_id: id,
-        start_time_utc: { $gte: originalEvent.start_time_utc },
-        status: 'active',
-      });
+      const updatedDurationMs =
+        new Date(updatedEvent.end_time_utc).getTime() -
+        new Date(updatedEvent.start_time_utc).getTime();
+      const now = new Date();
+
+      // every instance of the series, past or future, has to move its replace_event_date so it keeps
+      // matching the series occurrence it replaces
+      let documentsToUpdate = await dbModel.find({ master_event_id: id });
       for (let i = 0; i < documentsToUpdate.length; i++) {
         let d = documentsToUpdate[i];
-        await dbModel.update(
-          { _id: d._id },
-          {
-            $set: {
-              start_time_utc:
-                d.start_time_utc.getTime() + differenceStartTime * 60 * 1000,
-              replace_event_date:
-                d.replace_event_date.getTime() +
-                differenceStartTime * 60 * 1000,
-              end_time_utc:
-                d.end_time_utc.getTime() + differenceEndTime * 60 * 1000,
-            },
-          },
+        const instanceUpdates = getInstanceTimeUpdates(
+          d,
+          differenceStartTime,
+          differenceEndTime,
+          updatedDurationMs,
+          now,
         );
+        if (instanceUpdates != null) {
+          await dbModel.update({ _id: d._id }, { $set: instanceUpdates });
+        }
       }
     }
   }

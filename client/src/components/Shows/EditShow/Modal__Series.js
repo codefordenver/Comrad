@@ -8,6 +8,7 @@ import Modal from '../../Modal';
 import {
   clearAllInstancesForShow,
   clearAllButPastInstancesForShow,
+  clearShows,
   updateShow,
 } from '../../../redux/show';
 import { setModalVisibility } from '../../../redux/modal';
@@ -15,10 +16,15 @@ import { setModalVisibility } from '../../../redux/modal';
 import { diff } from 'deep-diff';
 
 class EditModal extends Component {
-  handleFormSubmit = () => {
-    const { afterUpdate, setModalVisibility } = this.props;
+  handleFormSubmit = (clearCachedShows = false) => {
+    const { afterUpdate, clearShows, setModalVisibility } = this.props;
     setModalVisibility(null, false, null);
     if (typeof afterUpdate === 'function') {
+      if (clearCachedShows) {
+        // the series' schedule changed, so the shows already loaded (including instances, whose
+        // master_time_id can change) may be out of date: drop them all and let afterUpdate fetch them again
+        clearShows();
+      }
       afterUpdate();
     }
   };
@@ -31,10 +37,15 @@ class EditModal extends Component {
   submit = values => {
     const { handleFormSubmit, props } = this;
     const {
+      afterUpdate,
       clearAllButPastInstancesForShow,
       clearAllInstancesForShow,
       updateShow,
     } = props;
+    // when the parent can reload its shows (the Show Calendar passes afterUpdate), a schedule change clears
+    // all loaded shows and reloads them after saving, instead of clearing some of them before saving
+    const canReloadShows = typeof afterUpdate === 'function';
+    let scheduleChanged = false;
     const {
       initial,
       initial: { _id },
@@ -65,7 +76,10 @@ class EditModal extends Component {
       ) {
         return false;
       }
-      clearAllButPastInstancesForShow(values.master_time_id);
+      scheduleChanged = true;
+      if (!canReloadShows) {
+        clearAllButPastInstancesForShow(values.master_time_id);
+      }
     }
 
     if (
@@ -73,7 +87,10 @@ class EditModal extends Component {
       'repeat_rule.repeat_start_date' in finalObject ||
       'repeat_rule_dropdown_value' in finalObject
     ) {
-      clearAllInstancesForShow(values.master_event_id);
+      scheduleChanged = true;
+      if (!canReloadShows) {
+        clearAllInstancesForShow(values.master_event_id);
+      }
     }
 
     //START - this logic is duplicated on both NewShow/Modal and EditShow/Modal__Series
@@ -87,7 +104,7 @@ class EditModal extends Component {
       }
       //END - this logic is duplicated on both NewShow/Modal and EditShow/Modal__Series
 
-    updateShow(_id, finalObject, handleFormSubmit);
+    updateShow(_id, finalObject, () => handleFormSubmit(scheduleChanged));
   };
 
   render() {
@@ -105,6 +122,7 @@ class EditModal extends Component {
 export default connect(null, {
   clearAllButPastInstancesForShow,
   clearAllInstancesForShow,
+  clearShows,
   setModalVisibility,
   updateShow,
 })(EditModal);

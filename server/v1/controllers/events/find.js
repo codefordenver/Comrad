@@ -286,10 +286,10 @@ function find(req, res) {
         };
       }
 
-      const processEventResults = dbShow => {
-        //console.log(dbShow);
+      const processEventResults = dbShows => {
+        
         //populateMasterEvent
-        let showResults = eventList(dbShow, startDate, endDate);
+        let showResults = eventList(dbShows, startDate, endDate);
 
         //apply filters, if they were provided
         //these filters can't be applied on the initial query because of series + instances possibly having

@@ -5,20 +5,21 @@ import moment from 'moment';
 import Form from './Form';
 import Modal from '../../Modal';
 
-import {
-  clearAllInstancesForShow,
-  clearAllButPastInstancesForShow,
-  updateShow,
-} from '../../../redux/show';
+import { clearShows, updateShow } from '../../../redux/show';
 import { setModalVisibility } from '../../../redux/modal';
 
 import { diff } from 'deep-diff';
 
 class EditModal extends Component {
-  handleFormSubmit = () => {
-    const { afterUpdate, setModalVisibility } = this.props;
+  handleFormSubmit = (clearCachedShows = false) => {
+    const { afterUpdate, clearShows, setModalVisibility } = this.props;
     setModalVisibility(null, false, null);
     if (typeof afterUpdate === 'function') {
+      if (clearCachedShows) {
+        // the series' schedule changed, so the shows already loaded (including instances, whose
+        // master_time_id can change) may be out of date: drop them all and let afterUpdate fetch them again
+        clearShows();
+      }
       afterUpdate();
     }
   };
@@ -30,11 +31,9 @@ class EditModal extends Component {
 
   submit = values => {
     const { handleFormSubmit, props } = this;
-    const {
-      clearAllButPastInstancesForShow,
-      clearAllInstancesForShow,
-      updateShow,
-    } = props;
+    const { updateShow } = props;
+    // if the series' time or repeat rule changes, all loaded shows are cleared and reloaded after saving
+    let scheduleChanged = false;
     const {
       initial,
       initial: { _id },
@@ -65,7 +64,7 @@ class EditModal extends Component {
       ) {
         return false;
       }
-      clearAllButPastInstancesForShow(values.master_time_id);
+      scheduleChanged = true;
     }
 
     if (
@@ -73,7 +72,7 @@ class EditModal extends Component {
       'repeat_rule.repeat_start_date' in finalObject ||
       'repeat_rule_dropdown_value' in finalObject
     ) {
-      clearAllInstancesForShow(values.master_event_id);
+      scheduleChanged = true;
     }
 
     //START - this logic is duplicated on both NewShow/Modal and EditShow/Modal__Series
@@ -87,7 +86,7 @@ class EditModal extends Component {
       }
       //END - this logic is duplicated on both NewShow/Modal and EditShow/Modal__Series
 
-    updateShow(_id, finalObject, handleFormSubmit);
+    updateShow(_id, finalObject, () => handleFormSubmit(scheduleChanged));
   };
 
   render() {
@@ -103,8 +102,7 @@ class EditModal extends Component {
 }
 
 export default connect(null, {
-  clearAllButPastInstancesForShow,
-  clearAllInstancesForShow,
+  clearShows,
   setModalVisibility,
   updateShow,
 })(EditModal);

@@ -250,14 +250,26 @@ function returnDatesArrayByRepeatRule(event, startDate, endDate) {
     let minutesOffset =
       moment.tz.zone(keys.stationTimeZone).utcOffset(moment(event.repeat_rule.repeat_start_date || event.start_time_utc)) -
       new Date(startDate).getTimezoneOffset();
+    // rrule generates dates from repeat_start_date, but the event's actual time of day comes from start_time_utc
+    // (combineDayAndTime applies it later). Those times can differ (e.g. repeat_start_date at 00:30Z and
+    // start_time_utc at 23:30Z), so widen the search window by that gap or narrow date ranges will miss the event.
+    // eventList filters the results back down to the requested range.
+    let timeOfDayGapMinutes = 0;
+    if (event.repeat_rule.repeat_start_date != null) {
+      timeOfDayGapMinutes =
+        (((moment(event.repeat_rule.repeat_start_date).diff(moment(event.start_time_utc), 'minutes') % 1440) + 1440) % 1440);
+      if (timeOfDayGapMinutes > 720) {
+        timeOfDayGapMinutes = 1440 - timeOfDayGapMinutes;
+      }
+    }
     let adjustedStartDate = new Date(
       moment(startDate).add(
-        -1 * eventDuration + minutesOffset * 60 * 1000,
+        -1 * eventDuration + (minutesOffset - timeOfDayGapMinutes) * 60 * 1000,
         'milliseconds',
       ),
     ); //between searches on START times, and we want to get anything in progress in this date range, so subtract the event duration from the start time
     let adjustedEndDate = new Date(
-      moment(endDate).add(minutesOffset, 'minutes') 
+      moment(endDate).add(minutesOffset + timeOfDayGapMinutes, 'minutes')
     );
 
 

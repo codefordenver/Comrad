@@ -5,12 +5,7 @@ import moment from 'moment';
 import Form from './Form';
 import Modal from '../../Modal';
 
-import {
-  clearAllInstancesForShow,
-  clearAllButPastInstancesForShow,
-  clearShows,
-  updateShow,
-} from '../../../redux/show';
+import { clearShows, updateShow } from '../../../redux/show';
 import { setModalVisibility } from '../../../redux/modal';
 
 import { diff } from 'deep-diff';
@@ -36,15 +31,8 @@ class EditModal extends Component {
 
   submit = values => {
     const { handleFormSubmit, props } = this;
-    const {
-      afterUpdate,
-      clearAllButPastInstancesForShow,
-      clearAllInstancesForShow,
-      updateShow,
-    } = props;
-    // when the parent can reload its shows (the Show Calendar passes afterUpdate), a schedule change clears
-    // all loaded shows and reloads them after saving, instead of clearing some of them before saving
-    const canReloadShows = typeof afterUpdate === 'function';
+    const { updateShow } = props;
+    // if the series' time or repeat rule changes, all loaded shows are cleared and reloaded after saving
     let scheduleChanged = false;
     const {
       initial,
@@ -77,9 +65,6 @@ class EditModal extends Component {
         return false;
       }
       scheduleChanged = true;
-      if (!canReloadShows) {
-        clearAllButPastInstancesForShow(values.master_time_id);
-      }
     }
 
     if (
@@ -88,9 +73,6 @@ class EditModal extends Component {
       'repeat_rule_dropdown_value' in finalObject
     ) {
       scheduleChanged = true;
-      if (!canReloadShows) {
-        clearAllInstancesForShow(values.master_event_id);
-      }
     }
 
     //START - this logic is duplicated on both NewShow/Modal and EditShow/Modal__Series
@@ -120,8 +102,6 @@ class EditModal extends Component {
 }
 
 export default connect(null, {
-  clearAllButPastInstancesForShow,
-  clearAllInstancesForShow,
   clearShows,
   setModalVisibility,
   updateShow,
